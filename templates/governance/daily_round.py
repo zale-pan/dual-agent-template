@@ -2,6 +2,9 @@
 import argparse
 import json
 import os
+import ast
+import re
+import sys
 from pathlib import Path
 
 from governance import event_append as events
@@ -10,6 +13,8 @@ from governance.event_append import META, LOG, STATUS
 from governance.read_session import ReadSession
 from governance.round_promote import promote, encode, replace
 from governance.workflow_common import _utcnow
+from governance.version import VERSION
+from governance.workflow_cleanup import cleanup_root, cleanup_target
 
 
 def save_record(root, ref, doc):
@@ -33,6 +38,33 @@ def record_event(root, status, doc, ref):
 def publish(root, data):
     if data is not None:
         events.publish_ledger(root / LOG, data)
+
+
+def sync_dispatch_route(root, manifest, ref, receipt, event):
+    """Publish a live pointer only after the immutable dispatch event exists."""
+    session = ReadSession(root)
+    verified = round_package.verify_package(root, manifest, check_route=True, require_dispatch=True)
+    if (event.get("artifact_hashes", {}).get(ref) != session.sha256(ref)
+            or receipt.get("manifest_sha256") != verified["manifest_sha256"]):
+        raise ValueError("dispatch receipt/event binding differs")
+    route = META + "tasks/CURRENT_TASK.md"
+    package = manifest.rsplit("/", 1)[0]
+    original = session.read_bytes(package + "/inputs/" + route)
+    if receipt.get("route_sha256") != round_package._sha(original):
+        raise ValueError("dispatch receipt does not bind the frozen route")
+    updated, count = re.subn(rb"(?m)^dispatch: NONE(?=\r?$)", ("dispatch: " + ref).encode(), original)
+    if count != 1:
+        raise ValueError("frozen route must have exactly one dispatch: NONE")
+    # Reuse is only permitted for this exact one-field projection, not arbitrary route edits.
+    for item in session.read_json_object(manifest)["inputs"]:
+        live = session.read_bytes(item["source_path"])
+        frozen = session.read_bytes(item["snapshot_path"])
+        if live != frozen and not (item["source_path"] == route and live == updated):
+            raise ValueError("source differs during dispatch recovery: " + item["source_path"])
+    if session.read_bytes(route) != updated:
+        replace(root / route, updated)
+    if (root / route).read_bytes() != updated:
+        raise ValueError("dispatch route readback failed")
 
 
 def dispatch(root, args, status):
@@ -71,6 +103,17 @@ def dispatch(root, args, status):
             raise ValueError("round already frozen with different approval arguments; use a new round if the grant changed")
         if agreement is not None and agreement_ref in bound and bound.get(agreement_ref) != round_package._sha(encode(agreement)):
             raise ValueError("round already frozen with different agreement arguments; use a new round if the grant changed")
+    prior_dispatch = [e for e in history if e.get("event_type") == "task_dispatched"
+                      and e.get("task_id") == task and e.get("round_id") == rnd]
+    if prior_dispatch:
+        if len(prior_dispatch) != 1 or not package_exists:
+            raise ValueError("ambiguous dispatch history")
+        ref = stem + "-dispatch.json"
+        receipt = ReadSession(root).read_json_object(ref)
+        if receipt.get("decided_by") != args.steward or receipt.get("declared_channel", "shared workspace") != args.channel:
+            raise ValueError("dispatch retry identity or channel differs")
+        sync_dispatch_route(root, manifest, ref, receipt, prior_dispatch[0])
+        return dict(result="dispatched", manifest=manifest, receipt=ref, sequence=prior_dispatch[0]["sequence"])
     if agreement is not None:
         save_record(root, agreement_ref, agreement)
     save_record(root, approval_ref, approval)
@@ -108,10 +151,13 @@ def dispatch(root, args, status):
     save_record(root, ref, receipt)
     event, data = record_event(root, status, receipt, ref)
     publish(root, data)
+    sync_dispatch_route(root, manifest, ref, receipt, event)
     return dict(result="dispatched", manifest=manifest, receipt=ref, sequence=event["sequence"])
 
 
 def submit(root, args, status):
+    if not args.decided_by.strip() or any(ord(c) < 32 for c in args.decided_by):
+        raise ValueError("identify the actual registering Steward with --decided-by")
     task, rnd = args.task, args.round
     manifest = f"{META}task_interactions/{task}/{rnd}/package/round-manifest.json"
     session = ReadSession(root)
@@ -134,7 +180,7 @@ def submit(root, args, status):
     ref = f"{META}artifacts/records/{task}-{rnd}-submission.json"
     doc = dict(project=status["project"], task_id=task, round_id=rnd, role="task_steward",
                decision_id=f"{task}/{rnd}/submission", event_type="implementation_submitted",
-               decision="implementation_submitted", decided_by="Task Steward",
+               decision="implementation_submitted", decided_by=args.decided_by,
                basis="Read back the implementation delivery at the frozen report path",
                evidence=[report, manifest], report_sha256=session.sha256(report),
                manifest_sha256=verified["manifest_sha256"], submitted_files=submitted_files)
@@ -251,10 +297,103 @@ def check_setup(root):
                 policy_status=policy["policy_status"], ledger_status=config["status"], phases=phase_ids)
 
 
+def doctor(root, inspect_paths=()):
+    """Read-only diagnostic wrapper; structured facts use check_setup unchanged."""
+    root = Path(os.path.abspath(root))
+    report = dict(result="ok", root=str(root), mode="unknown", installation="incomplete",
+                  startup_status="unknown", authorization_status="not_evaluated",
+                  python_version=sys.version.split()[0], tool_version=VERSION,
+                  installed_tool_version=None, checks=[], warnings=[], compatibility="not_applicable", observations=[],
+                  views="not_applicable", view_differences=[],
+                  write_probe="not_run", permission_enforcement="not_verified")
+    errors = report["checks"]
+    if sys.version_info < (3, 10):
+        errors.append(dict(result="error", message="Python 3.10+ required"))
+    try:
+        cleanup_root(root)
+        session = ReadSession(root)
+        # A partial structured layout must not be mistaken for a lightweight install.
+        markers = [META + p for p in ("tools.py", "governance", "PROJECT_GOALS.json", "DEVELOPMENT_STATUS.json")]
+        structured = any(os.path.lexists(root / p) for p in markers)
+        report["mode"] = "structured" if structured else "lightweight"
+        if structured:
+            report["compatibility"] = "unverified"
+            version_path = META + "governance/version.py"
+            if os.path.lexists(root / version_path):
+                tree = ast.parse(session.read_text(version_path))
+                versions = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                            and any(isinstance(t, ast.Name) and t.id == "VERSION" for t in n.targets)]
+                if len(versions) != 1 or not isinstance(versions[0], str):
+                    raise ValueError("invalid installed tool version")
+                report["installed_tool_version"] = versions[0]
+            current = report["installed_tool_version"] == VERSION
+            report["compatibility"] = "declared_version_matches" if current else "upgrade_review_needed"
+            if not current:
+                report["warnings"].append(dict(code="version_review", message="older, different or undeclared tool version; compare upgrade, not proof of installation damage"))
+            required = [META + "tools.py", META + "tasks/CURRENT_TASK.md"]
+            modules = ([p.name for p in Path(__file__).parent.glob("*.py")] if current else
+                       ["daily_round.py", "round_package.py", "steward_workflow.py", "read_session.py", "workflow_common.py"])
+            required += [META + "governance/" + name for name in modules]
+        else:
+            required = ["TASK_STEWARD_BOOTSTRAP_PROMPT.zh-CN.md",
+                        "IMPLEMENTATION_AGENT_BOOTSTRAP_PROMPT.zh-CN.md", "轮次工作单.md"]
+            english = ["TASK_STEWARD_BOOTSTRAP_PROMPT.en.md",
+                       "IMPLEMENTATION_AGENT_BOOTSTRAP_PROMPT.en.md", "round-worksheet.en.md"]
+            if not any(os.path.lexists(root / p) for p in required) and any(os.path.lexists(root / p) for p in english):
+                required = english
+            required.append("AGENTS.md")
+        skill = META + "skills/engineering-principles/"
+        required += [skill + "SKILL.md"] + [skill + "references/" + name + ".md"
+                    for name in ("greenfield", "existing-projects", "implementation", "debugging", "review")]
+        for rel in required:
+            try:
+                if not session.read_text(rel).strip():
+                    raise ValueError("empty required file")
+            except (OSError, ValueError) as exc:
+                errors.append(dict(path=rel, result="error", message=str(exc)))
+        if structured:
+            try:
+                report.update(check_setup(root))
+            except (OSError, ValueError, KeyError, TypeError, SyntaxError) as exc:
+                errors.append(dict(result="error", message=str(exc)))
+        if structured:
+            try:
+                from governance.review_views import view_differences
+                report["view_differences"] = view_differences(root / META)
+                report["views"] = "stale" if report["view_differences"] else "pass"
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                report["views"] = "error"
+                errors.append(dict(path=META + "review-views.json", result="error", message=str(exc)))
+        # Bounded inventory only. No recursive scan of packages or historical data.
+        known = [LOG + ".lock", META + "cleanup", META + "tmp", ".dual-agent-cleanup.lock"]
+        for rel in dict.fromkeys([*known, *inspect_paths]):
+            try:
+                path = cleanup_target(root, rel)
+                if os.path.lexists(path):
+                    info = path.stat()
+                    report["observations"].append(dict(path=rel, present=True,
+                        kind="directory" if path.is_dir() else "file", modified_ns=info.st_mtime_ns,
+                        state="unknown_do_not_delete"))
+            except (OSError, ValueError) as exc:
+                errors.append(dict(path=rel, result="error", message=str(exc)))
+        report["access_hint"] = dict(read=os.access(root, os.R_OK), write=os.access(root, os.W_OK),
+                                     meaning="OS access hint only; no ACL or write-isolation proof")
+    except (OSError, ValueError, SyntaxError, TypeError) as exc:
+        errors.append(dict(result="error", message=str(exc)))
+    report["result"] = "error" if errors else "ok"
+    report["installation"] = "incomplete" if errors else "complete"
+    return report
+
+
 def main(directory: Path, argv):
     command = argv[0]
     parser = argparse.ArgumentParser(prog="tools.py " + command)
-    if command == "check-setup":
+    if command == "doctor":
+        parser.add_argument("--root", type=Path)
+        parser.add_argument("--inspect-path", action="append", default=[])
+        parser.add_argument("--json", action="store_true", help="emit the unchanged machine-readable report")
+        parser.add_argument("--lang", choices=("zh", "en"), default="zh", help="human output language (default: zh)")
+    elif command == "check-setup":
         pass
     elif command == "activate-project":
         parser.add_argument("--ledger", choices=["enabled", "unused"], required=True)
@@ -265,6 +404,7 @@ def main(directory: Path, argv):
         parser.add_argument("round")
     if command == "submit-round":
         parser.add_argument("--cleanup-receipt")
+        parser.add_argument("--decided-by", required=True, help="actual person/agent registering this delivery")
     if command == "dispatch-round":
         for option in ("phase", "agent", "approved-sha256", "by", "basis"):
             parser.add_argument("--" + option, required=True)
@@ -273,6 +413,13 @@ def main(directory: Path, argv):
     args = parser.parse_args(argv[1:])
     try:
         root = directory.parent
+        if command == "doctor":
+            if args.root is None and directory.name != ".dual-agent":
+                raise ValueError("template launcher requires doctor --root <project>")
+            result = doctor(args.root or root, args.inspect_path)
+            from governance.doctor_display import format_doctor
+            print(json.dumps(result, ensure_ascii=False) if args.json else format_doctor(result, args.lang))
+            return 0 if result["result"] == "ok" else 1
         if directory.name != ".dual-agent":
             raise ValueError("use the installed project launcher")
         if command == "check-setup":
@@ -288,5 +435,10 @@ def main(directory: Path, argv):
         print(json.dumps(result, ensure_ascii=False))
         return 1 if (result.get("scope_check") or {}).get("passed") is False else 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        print(json.dumps(dict(result="error", message=str(exc)), ensure_ascii=False))
+        error = dict(result="error", message=str(exc))
+        if command == "doctor" and not args.json:
+            from governance.doctor_display import format_doctor
+            print(format_doctor(error, args.lang))
+        else:
+            print(json.dumps(error, ensure_ascii=False))
         return 1

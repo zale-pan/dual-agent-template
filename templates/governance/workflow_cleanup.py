@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import os
 import stat
 from governance.workflow_common import (
     WorkflowError,
@@ -11,7 +12,10 @@ from governance.workflow_common import (
 )
 
 
-def _cleanup_root(candidate: Path) -> Path:
+def cleanup_root(candidate: Path) -> Path:
+    candidate = Path(candidate)
+    if ".." in candidate.parts:
+        raise WorkflowError("parent traversal is forbidden before normalization")
     root = candidate.absolute()
     if root == Path(root.anchor) or ".." in root.parts:
         raise WorkflowError("expected a dedicated cleanup directory")
@@ -22,7 +26,7 @@ def _cleanup_root(candidate: Path) -> Path:
     return root
 
 
-def _cleanup_target(root: Path, rel: str) -> Path:
+def cleanup_target(root: Path, rel: str) -> Path:
     parts = rel.replace(chr(92), "/").split("/")
     if any(part in ("", ".", "..") or part.endswith((" ", "."))
            or any(c in part for c in '<>:|?*"') or any(ord(c) < 32 for c in part)
@@ -53,7 +57,7 @@ def _cleanup_identity(target: Path) -> list[int]:
     return identity
 
 
-def _check_cleanup_references(target: Path, references: list[Path]) -> None:
+def check_cleanup_references(target: Path, references: list[Path]) -> None:
     for ref in references:
         if target.is_relative_to(ref) or ref.is_relative_to(target):
             raise WorkflowError(f"intersects current reference: {ref}")
@@ -61,18 +65,18 @@ def _check_cleanup_references(target: Path, references: list[Path]) -> None:
 
 def cleanup_plan(candidate: Path, *, candidates: list[str], referenced_paths: list[str]) -> dict:
     """Read-only inventory. Each file and each empty-directory removal needs its own row."""
-    root = _cleanup_root(candidate)
-    references = [_cleanup_target(root, rel) for rel in referenced_paths]
+    root = cleanup_root(candidate)
+    references = [cleanup_target(root, rel) for rel in referenced_paths]
     suggestions = []
     protected = []
     seen = set()
     for rel in candidates:
         try:
-            target = _cleanup_target(root, rel)
+            target = cleanup_target(root, rel)
             if target in seen:
                 continue
             seen.add(target)
-            _check_cleanup_references(target, references)
+            check_cleanup_references(target, references)
             identity = _cleanup_identity(target)
         except (WorkflowError, OSError) as exc:
             protected.append({"path": rel, "reason": str(exc)})
@@ -85,8 +89,8 @@ def cleanup_plan(candidate: Path, *, candidates: list[str], referenced_paths: li
 
 def apply_cleanup(candidate: Path, *, approved: list[dict], referenced_paths: list[str]) -> dict:
     """Apply exact externally approved rows. Retry with remaining and fresh references."""
-    root = _cleanup_root(candidate)
-    references = [_cleanup_target(root, rel) for rel in referenced_paths]
+    root = cleanup_root(candidate)
+    references = [cleanup_target(root, rel) for rel in referenced_paths]
     results = []
     remaining = []
     # Never enumerate descendants during execution. Remove explicitly approved children first.
@@ -94,8 +98,8 @@ def apply_cleanup(candidate: Path, *, approved: list[dict], referenced_paths: li
         path = Path(row["path"])
         reason = ""
         try:
-            target = _cleanup_target(root, path.relative_to(root).as_posix())
-            _check_cleanup_references(target, references)
+            target = cleanup_target(root, path.relative_to(root).as_posix())
+            check_cleanup_references(target, references)
             identity = _cleanup_identity(target)
             if identity != row["identity"]:
                 raise WorkflowError("identity changed; new inventory and approval required")
@@ -117,3 +121,15 @@ def apply_cleanup(candidate: Path, *, approved: list[dict], referenced_paths: li
             remaining.append(row)
         results.append({"path": str(path), "status": status, "reason": reason})
     return {"results": results, "remaining": remaining}
+
+
+def cleanup_root_key(candidate: Path) -> str:
+    """Validate raw ancestors first, then compare ordinary root identities by platform."""
+    root = cleanup_root(candidate)
+    return os.path.normcase(str(root.resolve(strict=True)))
+
+
+# Compatibility for older callers; new callers use the public path interface.
+_cleanup_root = cleanup_root
+_cleanup_target = cleanup_target
+_check_cleanup_references = check_cleanup_references

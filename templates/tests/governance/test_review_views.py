@@ -103,3 +103,24 @@ def test_symlink_output_is_rejected_when_supported(repo: Path) -> None:
         pytest.skip("this Windows account cannot create symbolic links")
     with pytest.raises(ViewError, match="symlink"):
         check_views(repo)
+
+
+
+def test_text_hints_preserve_json_and_do_not_regenerate(repo, capsys):
+    write_views(repo)
+    view = repo / "TASK_CATALOG.md"
+    view.write_bytes(b"user custom view")
+    assert review_main(["--root", str(repo), "--check"]) == 1
+    text = capsys.readouterr().out
+    assert "--write" in text and "确认" in text
+    assert view.read_bytes() == b"user custom view"
+    assert review_main(["--root", str(repo), "--check", "--json"]) == 1
+    machine = capsys.readouterr().out
+    assert json.loads(machine)["result"] == "stale"
+    assert "下一步" not in machine
+    (repo / "review-views.json").write_text("{}", encoding="utf-8")
+    assert review_main(["--root", str(repo), "--check"]) == 2
+    assert "下一步" in capsys.readouterr().err
+    assert review_main(["--root", str(repo), "--check", "--json"]) == 2
+    assert json.loads(capsys.readouterr().err)["result"] == "error"
+    assert view.read_bytes() == b"user custom view"

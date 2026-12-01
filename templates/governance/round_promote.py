@@ -110,22 +110,6 @@ def promote(root, task, rnd, phase, agent, agreement, approval):
         "input_sha256": pins,
     }
     digest = _sha(encode(review))
-    if not approval and not agreement:
-        return dict(review, review_sha256=digest)
-    if not approval:
-        raise ValueError("an exact user approval is required")
-    records = [("task_approved", approval)]
-    if agreement:
-        records.insert(0, ("consultation_agreed", agreement))
-    for kind, ref in records:
-        doc, fields = decision_fields(session, status, kind, task, rnd, ref)
-        if agreement is None and doc.get("agrees_to_contract") is not True:
-            raise ValueError("combined approval must explicitly agree to this contract")
-        pins = {**pins, **fields["artifact_hashes"]}
-        if kind == "task_approved" and (
-            doc.get("review_sha256") != digest or doc["approved_paths"] != scope
-        ):
-            raise ValueError("approval does not bind this exact preview")
     rows = [
         (p, r)
         for p in status["phases"]
@@ -148,6 +132,11 @@ def promote(root, task, rnd, phase, agent, agreement, approval):
     )
     if rows:
         parent, row = rows[0]
+        if row.get("round_id") == rnd and (
+            row.get("execution_status") in ("verified", "verification_failed", "cancelled", "superseded")
+            or row in parent.get("completed_details", [])
+        ):
+            raise ValueError("本轮已关闭，不能重新预览/下发。Round closed; prepare a new correction round if authorized.")
         if (
             parent is not phases[0]
             or row not in parent.get("pending_items", [])
@@ -163,7 +152,6 @@ def promote(root, task, rnd, phase, agent, agreement, approval):
             raise ValueError("failed round cannot be reopened")
     else:
         row = {"id": task}
-        phases[0].setdefault("pending_items", []).append(row)
     route = META + "tasks/CURRENT_TASK.md"
     current = _front(root)
     route_matches = (
@@ -183,8 +171,32 @@ def promote(root, task, rnd, phase, agent, agreement, approval):
     ) not in ("NONE", task):
         raise ValueError("another draft is the current task")
     manifest = base + "/package/round-manifest.json"
-    if os.path.lexists(root / base / "package"):
+    frozen = os.path.lexists(root / base / "package")
+    if frozen and not (resumed and not approval and not agreement):
         raise ValueError("round already frozen")
+    if not approval and not agreement:
+        return dict(review, review_sha256=digest,
+                    preview_mode="recovery" if resumed else "approval_review",
+                    message_zh=("仅为既有批准/冻结绑定的恢复预览，不构成新的批准或下发权限。" if resumed else
+                                "待批准范围预览，不授予实施或下发权限。"),
+                    message_en=("Recovery preview of an existing approved/frozen binding only; no new approval or dispatch permission." if resumed else
+                                "Scope preview for approval review; no implementation or dispatch permission granted."))
+    if not approval:
+        raise ValueError("an exact user approval is required")
+    records = [("task_approved", approval)]
+    if agreement:
+        records.insert(0, ("consultation_agreed", agreement))
+    for kind, ref in records:
+        doc, fields = decision_fields(session, status, kind, task, rnd, ref)
+        if agreement is None and doc.get("agrees_to_contract") is not True:
+            raise ValueError("combined approval must explicitly agree to this contract")
+        pins = {**pins, **fields["artifact_hashes"]}
+        if kind == "task_approved" and (
+            doc.get("review_sha256") != digest or doc["approved_paths"] != scope
+        ):
+            raise ValueError("approval does not bind this exact preview")
+    if not rows:
+        phases[0].setdefault("pending_items", []).append(row)
     consultation, instruction, final_plan = (
         base + "/" + n
         for n in ("consultation.md", "instruction.md", "acceptance-plan.json")

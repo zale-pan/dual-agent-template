@@ -6,12 +6,15 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 from tempfile import TemporaryDirectory
 
 from templates.governance.review_views import SOURCE_NAMES, render_views
 
 BASE = Path(__file__).resolve().parent
 MANUAL = {
+    "round-worksheet.en.md": "templates/docs/lifecycle/round-worksheet.en.md",
+    "AGENTS.md": "LIGHTWEIGHT_AGENTS.md",
     "TASK_STEWARD_BOOTSTRAP_PROMPT.zh-CN.md": "TASK_STEWARD_BOOTSTRAP_PROMPT.zh-CN.md",
     "IMPLEMENTATION_AGENT_BOOTSTRAP_PROMPT.zh-CN.md": "IMPLEMENTATION_AGENT_BOOTSTRAP_PROMPT.zh-CN.md",
     "轮次工作单.md": "templates/docs/lifecycle/轮次工作单.md",
@@ -80,7 +83,15 @@ def _atomic_write(dest: Path, data: bytes) -> None:
         scratch.unlink(missing_ok=True)
 
 
-def initialize(target, name, manual, *, with_governance_tests=False, upgrade_preview=False, upgrade=False, plan_sha256=None):
+def initialize(target, name, manual=None, *, with_governance_tests=False, upgrade_preview=False, upgrade=False, plan_sha256=None):
+    # None selects the CLI default; explicit booleans remain API-compatible.
+    target = Path(os.path.abspath(target))
+    check_path(target)
+    existing_structured = (target / ".dual-agent/DEVELOPMENT_STATUS.json").is_file()
+    if manual is None:
+        manual = not existing_structured
+    if manual and existing_structured:
+        raise ValueError("existing structured project cannot be initialized as manual")
     if manual and (with_governance_tests or upgrade or upgrade_preview):
         raise ValueError("governance tests and upgrade require structured initialization")
     if upgrade and upgrade_preview:
@@ -93,6 +104,8 @@ def initialize(target, name, manual, *, with_governance_tests=False, upgrade_pre
         raise ValueError("choose a separate project directory")
     if target.exists() and not target.is_dir():
         raise ValueError(f"expected project directory: {target}")
+    if (upgrade or upgrade_preview) and not existing_structured:
+        raise ValueError("upgrade requires an existing .dual-agent structured project")
     sources = {dst: BASE / src for dst, src in MANUAL.items()}
     if manual:
         skill_root = BASE / "templates" / "skills"
@@ -162,8 +175,11 @@ def initialize(target, name, manual, *, with_governance_tests=False, upgrade_pre
         dest = target / rel
         check_path(dest)
         if dest.exists():
-            if not dest.is_file() or dest.read_bytes() != data:
+            if not dest.is_file():
+                raise ValueError(f"expected regular file: {dest}")
+            if not manual and dest.read_bytes() != data:
                 raise ValueError(f"existing content differs: {dest}")
+            # Lightweight reinitialization only fills missing files; user text is authoritative.
         else:
             pending[dest] = data
     with ExitStack() as rollback:
@@ -181,16 +197,22 @@ def initialize(target, name, manual, *, with_governance_tests=False, upgrade_pre
 
 
 if __name__ == "__main__":
+    # Native Windows consoles use Python's Unicode console writer. Redirected output
+    # has an explicit UTF-8 contract, independent of ACP/PYTHONIOENCODING.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path)
     parser.add_argument("--name", required=True)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--with-governance-tests", action="store_true", help="include optional governance tests")
-    modes.add_argument("--manual", action="store_true", help="copy worksheet, role prompts and engineering references without governance tools")
+    modes.add_argument("--manual", dest="manual", action="store_true", default=None, help="lightweight initialization (default for new projects)")
+    modes.add_argument("--structured", dest="manual", action="store_false", help="explicitly install structured governance tools")
+    parser.add_argument("--with-governance-tests", action="store_true", help="include optional tests; requires structured mode")
     parser.add_argument("--upgrade-preview", action="store_true", help="compare template paths without writing")
     parser.add_argument("--upgrade", action="store_true", help="upgrade engine tools without overwriting project data")
     parser.add_argument("--plan-sha256", help="bind --upgrade to a reviewed --upgrade-preview digest")
     args = parser.parse_args()
+    had_files = any((args.target / rel).is_file() for rel in MANUAL)
     try:
         count = initialize(
             args.target,
@@ -207,3 +229,5 @@ if __name__ == "__main__":
         print(json.dumps(count, ensure_ascii=False, indent=2))
         raise SystemExit(0)
     print(f"Created {count} files in {args.target.absolute()}. Complete the lightweight P0 before dispatch.")
+    if had_files and not (args.target / ".dual-agent/DEVELOPMENT_STATUS.json").is_file():
+        print("Existing regular files preserved; missing files restored. Review AGENTS.md links if it contains custom instructions.")

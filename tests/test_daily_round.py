@@ -65,10 +65,32 @@ def test_daily_round_without_duplicate_decisions(tmp_path, monkeypatch, capsys):
     lines = lambda: [json.loads(line) for line in (root / LOG).read_bytes().splitlines()]
     assert [e["event_type"] for e in lines()] == ["project_initialized", "consultation_agreed", "task_approved"]
     assert (base / "package/round-manifest.json").exists()
+    with monkeypatch.context() as m:
+        real_sync = daily_round.sync_dispatch_route
+        m.setattr(daily_round, "sync_dispatch_route", lambda *a: (_ for _ in ()).throw(ValueError("route update interrupted")))
+        assert "interrupted" in call(*argv, review["review_sha256"], ok=False, in_process=True)["message"]
+    assert daily_round.round_package._front(root)["dispatch"] == "NONE"
+    dispatched = call(*argv, review["review_sha256"])
+    assert daily_round.round_package._front(root)["dispatch"] == dispatched["receipt"]
+    frozen_bytes = (base / "package/round-manifest.json").read_bytes()
+    route_bytes = (meta / "tasks/CURRENT_TASK.md").read_bytes()
+    ledger_bytes = (root / LOG).read_bytes()
+    recovery = round_promote.promote(root, task, rnd, "P1", "Implementer", None, None)
+    assert recovery["preview_mode"] == "recovery"
+    assert "不构成新的批准" in recovery["message_zh"]
+    assert "no new approval" in recovery["message_en"]
+    assert recovery["review_sha256"] == review["review_sha256"]
+    assert (base / "package/round-manifest.json").read_bytes() == frozen_bytes
+    assert (meta / "tasks/CURRENT_TASK.md").read_bytes() == route_bytes
+    assert (root / LOG).read_bytes() == ledger_bytes
     call(*argv, review["review_sha256"])
-    call(*argv, review["review_sha256"])
+    route = meta / "tasks/CURRENT_TASK.md"
+    original_route = route.read_bytes()
+    route.write_bytes(original_route + b"unauthorized route text")
+    assert "source differs" in call(*argv, review["review_sha256"], ok=False)["message"]
+    route.write_bytes(original_route)
     assert [e["event_type"] for e in lines()].count("task_dispatched") == 1
-    call("submit-round", task, rnd, ok=False)
+    call("submit-round", task, rnd, "--decided-by", "Reviewing Steward", ok=False)
     (root / "feature.txt").write_text("implemented")
     (base / "completion-report.yaml").write_text("changes: feature.txt\ntests: synthetic smoke\n")
     retired.unlink()
@@ -78,13 +100,14 @@ def test_daily_round_without_duplicate_decisions(tmp_path, monkeypatch, capsys):
                        approval_sha256=hashlib.sha256((root / approval).read_bytes()).hexdigest(),
                        deleted={"expired.log": "0" * 64})
     (root / receipt).write_text(json.dumps(attestation))
-    sub = ["submit-round", task, rnd, "--cleanup-receipt", receipt]
+    sub = ["submit-round", task, rnd, "--decided-by", "Reviewing Steward", "--cleanup-receipt", receipt]
     assert "unapproved" in call(*sub, ok=False)["message"]
     attestation["deleted"]["expired.log"] = digest
     (root / receipt).write_text(json.dumps(attestation))
     submitted = call(*sub)
     assert submitted["scope_check"]["steward_removals"] == ["expired.log"]
     assert submitted["scope_check"]["passed"]
+    assert read(META + f"artifacts/records/{task}-{rnd}-submission.json")["decided_by"] == "Reviewing Steward"
     assert call(*sub)["sequence"] == submitted["sequence"]
     verdict = steward_workflow.run(root, (base / "package/round-manifest.json").relative_to(root).as_posix(),
                                    "acceptance", tmp_path / "outputs")
@@ -94,7 +117,13 @@ def test_daily_round_without_duplicate_decisions(tmp_path, monkeypatch, capsys):
         event_type="task_verified", decision="verified", role="task_steward", decision_id="independent",
         decided_by="Steward", basis="independent fixture run",
         checks=[dict(result="passed", observation="smoke passed")])))
+    view_paths = [meta / "TASK_CATALOG.md", meta / "TRACEABILITY_MATRIX.md", meta / "docs/GOVERNANCE_REVIEW.zh-CN.md"]
+    view_bytes = [p.read_bytes() for p in view_paths]
     closed = round_close.close(root, task, rnd, ref)
+    assert closed["views"] == "not_checked" and closed["views_written"] is False
+    assert closed["next_command"].endswith("review_views --write")
+    assert "先核对" in closed["message_zh"] and "Review facts" in closed["message_en"]
+    assert [p.read_bytes() for p in view_paths] == view_bytes
     assert "smoke passed" in (root / closed["summary"]).read_text("utf8")
     assert round_close.close(root, task, rnd, ref) == closed
     assert [e["event_type"] for e in lines()] == ["project_initialized", "consultation_agreed", "task_approved",
@@ -127,7 +156,7 @@ def test_daily_round_fix_round_skips_duplicate_consultation(tmp_path):
         ]) == 0
         (root / "feature.txt").write_text(rnd)
         (base / "completion-report.yaml").write_text(f"round: {rnd}\n")
-        assert daily_round.main(meta, ["submit-round", task, rnd]) == 0
+        assert daily_round.main(meta, ["submit-round", task, rnd, "--decided-by", "Reviewing Steward"]) == 0
         ref = META + f"artifacts/records/{task}-{rnd}-verdict.json"
         (root / ref).write_text(json.dumps(dict(
             task_id=task, round_id=rnd, project="Demo", event_type=verdict_type, decision=decision,
@@ -202,7 +231,7 @@ def test_submitted_file_changed_before_acceptance_is_rejected(tmp_path):
     ]) == 0
     (root / "feature.txt").write_text("submitted A", encoding="utf-8")
     (base / "completion-report.yaml").write_text("changes: feature.txt\n", encoding="utf-8")
-    assert daily_round.main(meta, ["submit-round", "T1", "round-001"]) == 0
+    assert daily_round.main(meta, ["submit-round", "T1", "round-001", "--decided-by", "Reviewing Steward"]) == 0
     # Mutate authorized file after submit-round; acceptance must refuse stale submission.
     (root / "feature.txt").write_text("changed B", encoding="utf-8")
     manifest = (base / "package/round-manifest.json").relative_to(root).as_posix()

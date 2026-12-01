@@ -1,4 +1,5 @@
 """Bind file contents at handoff and compare submissions with the frozen write grant."""
+import re
 import json
 import os
 from pathlib import Path
@@ -131,6 +132,22 @@ def compare(session, dispatch, allowed, entries, records, cleanup=None):
     baseline = json.loads(raw)
     before = baseline["entries"]
     after = comparable(session, task, rnd, entries)
+    # The live dispatch pointer is a projection of an immutable, bound receipt.
+    # Never exempt unrelated route edits or rewrite the original baseline.
+    route = META + "tasks/CURRENT_TASK.md"
+    ref = META + f"artifacts/records/{task}-{rnd}-dispatch.json"
+    if ref in dispatch.get("artifact_hashes", {}):
+        receipt_raw = session.read_bytes(ref)
+        if _sha(receipt_raw) != dispatch["artifact_hashes"][ref]:
+            raise ValueError("dispatch receipt changed")
+        receipt = json.loads(receipt_raw)
+        manifest = META + f"task_interactions/{task}/{rnd}/package/round-manifest.json"
+        original = session.read_bytes(manifest.rsplit("/", 1)[0] + "/inputs/" + route)
+        projected, count = re.subn(rb"(?m)^dispatch: NONE(?=\r?$)", ("dispatch: " + ref).encode(), original)
+        if (count == 1 and before.get(route) == _sha(original)
+                and receipt.get("route_sha256") == _sha(original)
+                and after.get(route) == _sha(projected)):
+            after[route] = before[route]
     # Exempt only new, individually bound Steward decision records, never their attachments.
     for rel in records:
         if rel and rel.startswith(META + "artifacts/records/") and rel not in before:

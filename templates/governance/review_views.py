@@ -217,12 +217,26 @@ def render_views(root: Path, config_rel: str = "review-views.json") -> dict[str,
 
 
 def check_views(root: Path, config_rel: str = "review-views.json") -> list[str]:
+    return [item["path"] for item in view_differences(root, config_rel)]
+
+
+def view_differences(root: Path, config_rel: str = "review-views.json") -> list[dict]:
+    """Report byte identities and offsets, never source or rendered content."""
     rendered = render_views(root, config_rel)
     mismatches = []
     for rel, expected in rendered.items():
         path = _path(root.resolve(), rel, allow_missing=True)
-        if not path.is_file() or path.read_bytes() != expected:
-            mismatches.append(rel)
+        actual = path.read_bytes() if path.is_file() else None
+        if actual != expected:
+            offset = None if actual is None else next(
+                (i for i, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                min(len(actual), len(expected)),
+            )
+            mismatches.append({"path": rel, "reason": "missing" if actual is None else "content_differs",
+                               "expected_bytes": len(expected), "actual_bytes": None if actual is None else len(actual),
+                               "expected_sha256": hashlib.sha256(expected).hexdigest(),
+                               "actual_sha256": None if actual is None else hashlib.sha256(actual).hexdigest(),
+                               "first_different_byte": offset})
     return mismatches
 
 
@@ -256,16 +270,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
-        changed = check_views(args.root, args.config) if args.check else write_views(args.root, args.config)
+        differences = view_differences(args.root, args.config) if args.check else []
+        changed = [item["path"] for item in differences] if args.check else write_views(args.root, args.config)
         result = "pass" if not changed or args.write else "stale"
         payload = {"tool": "review_views", "mode": "check" if args.check else "write", "result": result, "paths": changed}
+        if differences:
+            payload["differences"] = differences
         if args.json:
             print(json.dumps(payload, ensure_ascii=False))
         else:
             print(payload)
+            if differences:
+                print("下一步：先核对列出的事实文件和视图差异；确认事实正确且无需保留视图中的修改后，才用同一入口将 --check 改为 --write。不要直接覆盖首败现场。")
         return 0 if result == "pass" else 1
     except (OSError, ViewError) as exc:
         print(json.dumps({"tool": "review_views", "result": "error", "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        if not args.json:
+            print("下一步：核对 --root 指向治理文件所在目录、review-views.json 与所列文件的可读性；已安装项目可先运行 python -B .dual-agent/tools.py doctor --json。不要删除文件或直接重生成。", file=sys.stderr)
         return 2
 
 

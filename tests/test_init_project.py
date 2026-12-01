@@ -1,6 +1,8 @@
 """Integration and failure-boundary tests for the template's project initializer."""
 import json
 import os
+import platform
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -10,15 +12,26 @@ import pytest
 from init_project import BASE, MANUAL, initialize
 
 
-def test_default_cli_starts_with_fresh_views_and_leaves_business_tests_alone(tmp_path):
+def run_cli(argv, *, cwd, env=None, expected=0, plugins=()):
+    result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    diagnostic = {"exit_code": result.returncode, "stdout": result.stdout, "stderr": result.stderr,
+                  "cwd": str(cwd), "python_version": sys.version, "platform": platform.platform(),
+                  "PYTHONHASHSEED": (env or os.environ).get("PYTHONHASHSEED"), "pytest_plugins": list(plugins)}
+    assert result.returncode == expected, json.dumps(diagnostic, ensure_ascii=False, indent=2)
+    return result
+
+
+def test_default_cli_starts_with_fresh_views_and_leaves_business_tests_alone(tmp_path, request):
     project = tmp_path / "project"
     tests = project / "tests"
     tests.mkdir(parents=True)
     business = tests / "test_app.py"
     business.write_bytes(b"# project-owned\n")
     name = 'A "quoted" project'
-    command = [sys.executable, "-B", str(BASE / "init_project.py"), str(project), "--name", name]
-    subprocess.run(command, check=True)
+    command = [sys.executable, "-B", str(BASE / "init_project.py"), str(project), "--name", name, "--structured"]
+    plugins = sorted(name for name, plugin in request.config.pluginmanager.list_name_plugin() if plugin is not None)
+    run_cli(command, cwd=BASE, plugins=plugins)
     assert {p.name for p in project.iterdir()} == {"AGENTS.md", ".dual-agent", "tests"}
     assert business.read_bytes() == b"# project-owned\n"
     assert list(tests.iterdir()) == [business]
@@ -27,8 +40,8 @@ def test_default_cli_starts_with_fresh_views_and_leaves_business_tests_alone(tmp
         BASE / "IMPLEMENTATION_AGENT_BOOTSTRAP_PROMPT.en.md").read_bytes()
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
-    subprocess.run([sys.executable, "-B", ".dual-agent/tools.py", "review_views", "--check"],
-                   cwd=project, env=env, check=True)
+    run_cli([sys.executable, "-B", ".dual-agent/tools.py", "review_views", "--check", "--json"],
+            cwd=project, env=env, plugins=plugins)
     assert initialize(project, name, False) == 0
 
 
@@ -58,8 +71,11 @@ def test_engineering_references_are_copied_and_customizations_preserved(tmp_path
     ref = delivered / "references/implementation.md"
     custom = b"# Project-specific conventions\n"
     ref.write_bytes(custom)
-    with pytest.raises(ValueError, match="differs"):
-        initialize(project, "Demo", manual)
+    if manual:
+        assert initialize(project, "Demo", manual) == 0
+    else:
+        with pytest.raises(ValueError, match="differs"):
+            initialize(project, "Demo", manual)
     assert ref.read_bytes() == custom
     if not manual:
         preview = initialize(project, "Demo", False, upgrade_preview=True)
@@ -189,3 +205,58 @@ def test_upgrade_rejects_stale_plan_sha256_after_preview(tmp_path, monkeypatch):
         initialize(project, "Demo", False, upgrade=True, plan_sha256=preview2["plan_sha256"])
     assert tool.read_text(encoding="utf-8") == "# modified after preview\n"
     assert not missing.exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--manual"]])
+def test_cli_lightweight_default_and_compatibility(tmp_path, flags):
+    project = tmp_path / "project"
+    command = [sys.executable, "-B", str(BASE / "init_project.py"), str(project), "--name", "Demo", *flags]
+    run_cli(command, cwd=BASE)
+    assert {p.name for p in project.iterdir()} == set(MANUAL) | {".dual-agent"}
+    assert {p.name for p in (project / ".dual-agent").iterdir()} == {"skills"}
+    run_cli(command, cwd=BASE)
+    custom = project / "轮次工作单.md"
+    custom.write_bytes(b"custom")
+    run_cli(command, cwd=BASE)
+    assert custom.read_bytes() == b"custom"
+
+
+def test_cli_keeps_existing_structured_upgrade_and_rejects_implicit_tests(tmp_path):
+    project = tmp_path / "project"
+    cmd = [sys.executable, "-B", str(BASE / "init_project.py"), str(project), "--name", "Demo"]
+    run_cli([*cmd, "--with-governance-tests"], cwd=BASE, expected=1)
+    assert not project.exists()
+    run_cli([*cmd, "--structured"], cwd=BASE)
+    run_cli(cmd, cwd=BASE)
+    preview = json.loads(run_cli([*cmd, "--upgrade-preview"], cwd=BASE).stdout)
+    run_cli([*cmd, "--upgrade", "--plan-sha256", preview["plan_sha256"]], cwd=BASE)
+    assert (project / ".dual-agent/tools.py").is_file()
+    assert not (project / "轮次工作单.md").exists()
+    run_cli([*cmd, "--manual"], cwd=BASE, expected=1)
+
+
+def test_cli_stale_diagnostics_and_error_are_read_only(tmp_path):
+    project = tmp_path / "project"
+    initialize(project, "Demo", False)
+    view = project / ".dual-agent/TASK_CATALOG.md"
+    original = view.read_bytes()
+    marker = b"PRIVATE_SENTINEL_NEVER_ECHO"
+    view.write_bytes(marker)
+    cmd = [sys.executable, "-B", ".dual-agent/tools.py", "review_views", "--check", "--json"]
+    result = run_cli(cmd, cwd=project, expected=1)
+    payload = json.loads(result.stdout)
+    assert payload["result"] == "stale"
+    detail = next(x for x in payload["differences"] if x["path"] == "TASK_CATALOG.md")
+    assert detail["actual_sha256"] == hashlib.sha256(marker).hexdigest()
+    assert detail["expected_sha256"] == hashlib.sha256(original).hexdigest()
+    assert detail["actual_bytes"] == len(marker)
+    assert detail["first_different_byte"] == 0
+    assert marker.decode() not in result.stdout + result.stderr
+    assert view.read_bytes() == marker
+    view.write_bytes(original)
+    run_cli(cmd, cwd=project)
+    config = project / ".dual-agent/review-views.json"
+    config.write_bytes(b"{}")
+    result = run_cli(cmd, cwd=project, expected=2)
+    assert json.loads(result.stderr)["result"] == "error"
+    assert config.read_bytes() == b"{}"

@@ -94,7 +94,11 @@ def close(root, task, rnd, ref):
         if source != new_route:
             replace(root / route, new_route)
         return {"task_id": task, "round_id": rnd, "execution_status": terminal,
-                "authorization_status": "closed", "record": ref, "summary": summary}
+                "authorization_status": "closed", "record": ref, "summary": summary,
+                "views": "not_checked", "views_written": False,
+                "next_command": "python -B .dual-agent/tools.py review_views --write",
+                "message_zh": "收尾可能使派生视图过期。先核对事实及视图中的自定义内容，再执行刷新命令；本命令未检查或刷新视图。",
+                "message_en": "Closure may leave derived views stale. Review facts and custom view content before running the refresh command; views were not checked or rewritten."}
 
 
 def main(directory, argv):

@@ -3,8 +3,13 @@
 以下命令均在已初始化的业务项目根运行。示例使用任务 APP、轮次 round-001、阶段 P1 和实施者 example-agent。首次启用时检查三项：
 
 - Steward 已在目标环境完成轻量 P0，`.dual-agent/DEVELOPMENT_STATUS.json` 的 `project_startup.status` 为 `ready`。同一文件的 `phases` 包含实际阶段，例如 `{"id":"P1","pending_items":[]}`。
-- 默认 `.dual-agent/COLLABORATION_POLICY.json` 为 `configured`。只有项目实际采用并完成必要控制核对后，Steward 才显式把 `policy_status` 设为 `active`。初始化、预览、转正均不会替你激活。
-- 运行结构化执行器需要真实下发事件；仅在项目已明确启用事件账本时，将其状态设为 `enabled` 并按[事件协议](../EVENT_LOG_PROTOCOL.md)登记真实的 `project_initialized`。轻量工作单流程无需这一项。
+- 采用结构化执行器时，激活是**必需前置步骤**，在第 1 节预览前完成：
+
+```powershell
+python -B .dual-agent/tools.py activate-project --ledger enabled --by "Steward身份" --basis "实际P0决定依据"
+```
+
+先完成 P0，再激活，再预览、批准与下发。激活同步 active 策略、enabled 账本及初始化记录，不批准业务任务。已有有效激活不重复；轻量工作单不需要激活或账本。单纯创建草稿不要求激活。
 
 ## 1. 填一次可执行输入，预览待批范围
 
@@ -21,11 +26,11 @@ python -B .dual-agent/tools.py promote-round APP round-001 --phase P1 --agent ex
 | required_commands | 如 `["python -B -m pytest -p no:cacheprovider -q tests/test_calc.py"]`，使用本项目实际入口 |
 | extra_inputs | 确实依赖并需冻结的附加源文件，如 `["tests/test_calc.py"]`；基础治理文件由工具补齐 |
 
-无记录参数的 promote-round 只打印预览。其中 approved_paths 会**列出完整范围，包括本轮唯一 completion-report.yaml**；若用户不接受报告路径，这份结构化合同不能转正。review_sha256 绑定项目、任务、轮次、实施者、阶段、最终范围、命令及草稿/附加输入身份。
+无记录参数的 promote-round 先核对阶段、任务状态、路由和冻结状态再打印预览。不存在阶段、已关闭任务、同轮失败重开等返回非零，不返回新摘要。相同批准绑定的中断交付仍可恢复，不得借此重开已关闭轮次。其中 approved_paths 会**列出完整范围，包括本轮唯一 completion-report.yaml**；若用户不接受报告路径，这份结构化合同不能转正。review_sha256 绑定项目、任务、轮次、实施者、阶段、最终范围、命令及草稿/附加输入身份。
 
 ## 2. 日常路线：一次具体批准，一次实际交付，一次独立结论
 
-仅在项目首次 P0 已核对为 ready、并已决定采用结构化执行器后，运行一次 `activate-project --ledger enabled --by <Steward身份> --basis <P0决定依据>`。完整调用前缀为 `python -B .dual-agent/tools.py`。这一步同步 policy_status 和账本开关，并登记首次初始化。批准依据填写实际记录。纯手工项目仍可直接使用工作单。
+先确认上方必需激活已完成，再继续本节；不要在预览后才补激活。
 
 用户确认第 1 节预览的合同后，Steward 填入该次批准的身份、原话或出处、当时预览的摘要。只同意方向时继续准备草稿。
 
@@ -38,7 +43,7 @@ python -B .dual-agent/tools.py dispatch-round APP round-001 --phase P1 --agent e
 实施 Agent 将改动、实测、未测项写进冻结范围内的 completion-report.yaml。Steward 收到后直接登记这份交付，再独立执行验收。日常无需单独登记「开始」或手填第二份提交说明。
 
 ```powershell
-python -B .dual-agent/tools.py submit-round APP round-001
+python -B .dual-agent/tools.py submit-round APP round-001 --decided-by "Actual Steward"
 python -B .dual-agent/tools.py steward_workflow run
 ```
 
@@ -94,3 +99,11 @@ WSL 项目可放在 Ubuntu 的 Linux 文件系统（例如 ~/projects）。支�
 ## 轮内例外清理
 
 优先在关闭后清理。若合同已预见轮内清理，可在 extra_inputs 中冻结一份用户批准记录（.dual-agent/artifacts/records/ 下）。它写明 project、task_id、round_id、role=user、decision=approve_cleanup、decided_by，以及 approved_deletions（精确业务相对路径到原 SHA-256 的映射）。先按存储规则完成引用释放与真实清理。Steward 的实际回执同样位于 records 下，写明相同身份、role=task_steward、decision=cleanup_performed、decided_by、approval（批准路径）、approval_sha256 和 deleted（确已删除的路径到原 SHA-256）。用 submit-round 的 --cleanup-receipt 传回执。只在冻结批准、基线字节、回执和当前缺失状态一致时单列为 steward_removals。治理文件、冻结输入、实施写路径不能用此例外。工具不执行删除；它核实有据可查的处置，不能认定因果身份。临时新增且未冻结的处置需另行核对，不能追认成已批准操作。
+
+submit-round 必须带 --decided-by，填写本次实际登记人；重试须使用相同身份，不重写旧记录。下发成功后 CURRENT_TASK 的 dispatch 指向已绑定回执；冻结包保留原始 NONE，历史不改写。
+
+## 提示的边界
+
+close-round 成功输出 next_command（review_views --write）、views=not_checked 和 views_written=false：先核对事实与视图中的自定义内容，再手动刷新。它不额外检查或写派生页，不把收尾成功当成视图已更新。
+
+已批准/已下发的同一绑定可以返回 preview_mode=recovery，明确仅供恢复核对，不构成新批准或新下发权限；review_sha256 及冻结包不因提示变化而改变。新待批预览为 approval_review，已关闭轮次仍拒绝。

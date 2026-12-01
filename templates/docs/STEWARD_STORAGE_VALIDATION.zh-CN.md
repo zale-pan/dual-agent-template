@@ -108,7 +108,7 @@
 | LIFE-05 | 根外路径、父子pin交集、junction/别名、占用或中断：拒绝/跳过受影响项；可安全目标继续；恢复重入不误删。 |
 | LIFE-06 | 正常验收→摘要→释放→清理→下一轮：退出过渡后移除旧事件账本，下一轮仍可运行；无历史全量复制，不新增第二份永久轮次报告，不重跑未变业务；清理结果和剩余pin可读。 |
 
-冻结前将这些场景绑定到实际断言源码、夹具、命令和精确实现范围。只有运行并独立通过后才标记verified；目前本模板只提供合同，不提供已验证执行器。目标项目明确记录 configured / implemented / exercised / verified，未测为unknown。
+冻结前将这些场景绑定到实际断言源码、夹具、命令和精确实现范围。只有运行并独立通过后才标记verified；当前已有精确删除 API 与分级 cleanup CLI；逐项覆盖及旧账本迁移边界见 [CLI 说明](CLEANUP_CLI.zh-CN.md)。不得将部分场景通过声明为全部 LIFE 场景验证完成。目标项目明确记录 configured / implemented / exercised / verified，未测为unknown。
 
 ## 8. 逐类文件处置表（2026-11-12 明确要求）
 
