@@ -135,11 +135,19 @@ def test_plan_rejects_ineligible_objects(batch,case):
         reg['objects']['.git/object']=reg['objects']['log']
         put(p/'candidates.json',{'schema_version':1,'paths':['.git/object']})
     if case=='root_escape':put(p/'candidates.json',{'schema_version':1,'paths':['../other']})
-    if case=='parent_pin':reg['protected_paths']=['log/child']
+    if case=='parent_pin':
+        (root/'log').unlink()
+        (root/'log').mkdir()
+        (root/'log/child').write_bytes(b'active consumer data')
+        reg['objects']['log']['kind']='temporary'
+        reg['protected_paths']=['log/child']
     put(p/'refs.json',reg)
     value=plan(batch)
     assert not value['rows'] and value['blocked']
     assert (root/'log').exists()
+    if case=='parent_pin':
+        assert 'intersects current reference' in value['blocked'][0]['reason']
+        assert (root/'log/child').read_bytes()==b'active consumer data'
 
 
 @pytest.mark.parametrize('case',['incomplete','unknown_ref','expired','active','mutation','lock','approval','plan','registration','control'])
