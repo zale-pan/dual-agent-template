@@ -35,8 +35,8 @@ This is one unreleased version covering the three implementation phases. Both py
 - Lightweight worksheets now include the English link target; first-install output no longer claims restoration. Closed-round errors identify closure explicitly. Doctor reports derived view freshness read-only. Dispatch projects its bound receipt into the live route without rewriting frozen history. submit-round now requires --decided-by; update calling scripts.
 - 轻量工作单补齐英文链接目标，首次安装不再宣称恢复。关闭轮次报错直述原因；doctor 只读显示派生页状态；下发同步回执到当前路由而不改冻结历史；submit-round 必填 --decided-by，调用脚本需同步。
 
-- Closure now suggests manual view refresh without writing views; empty cleanup drafts describe unscanned scope; recovery previews explicitly grant no new approval or dispatch rights. JSON notices include Chinese and English text.
-- 收尾提示手动刷新、空清理草稿说明未扫描范围、恢复预览明确不产生新授权；JSON 提示含中英文，不改变执行或批准规则。
+- Closure automatically refreshes and checks derived views; refresh failures provide recovery guidance without restoring authorization. Empty cleanup drafts describe unscanned scope; recovery previews grant no new approval or dispatch rights.
+- 收尾自动刷新并核对派生视图，失败时给出恢复提示且不恢复权限；空清理草稿说明未扫描范围，恢复预览不产生新授权。
 
 ### Known limits / 已知限制
 
@@ -46,3 +46,9 @@ This is one unreleased version covering the three implementation phases. Both py
 - 远程 15 组矩阵以对应提交的 Actions 结果为准，不能以本地结果代替跨平台验证。
 - No automatic legacy-ledger retirement, retention profiles, pip/pipx distribution or automatic release/authorization inference from rounds. These remain deferred.
 - 旧账本自动退役、保留 profile、pip/pipx 分发及按轮次自动推断释放或批准仍延后。
+
+### Unreleased follow-up
+- Added policy-bound one-command registered A cleanup; existing release/reference/TTL checks remain mandatory.
+- Closure refreshes derived views and reports recoverable refresh failures after revoking permissions.
+- Clarified the 11-file lightweight layout and real-host role-independence acceptance; OS isolation remains outside this template.
+- Submission scope results explain CURRENT_TASK field projections and their receipt binding without broadening scope exemptions. / 提交范围结果显式说明 CURRENT_TASK 字段投影及凭据绑定，不扩大豁免。

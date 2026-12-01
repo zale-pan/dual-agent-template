@@ -179,3 +179,12 @@ python -B .dual-agent/tools.py cleanup plan --root "/project/.dual-agent/task_in
 草稿只是可丢弃的准备材料，不是额外永久账本；被最终计划替代且引用释放后按现行生命周期申请退役。此入口本身从不删除任何目标。
 
 草稿终端输出和 JSON 都列出 scan_locations（本轮三个约定位置）、not_scanned/not_scanned_zh（本轮其他位置、其他轮次及项目目录、外部临时/输出根）及 excluded。0 项明确提示“不代表项目没有其他可清理数据”；这不是清理完成或全盘无残留的结论，也不会触发扩大扫描或删除。
+
+
+## 已登记 A 类的一条命令清理
+
+```text
+python -B .dual-agent/tools.py cleanup run --root ROUND_ROOT --references references.json --plan new-plan.json --approval policy:cache --policies policies.json --output new-result.json
+```
+
+复用已批准策略与当前引用登记，无需另写 candidates 文件；选择已登记 A 类，保存新计划后调用原执行器。B/C 和未登记路径不纳入。任一 A 项被阻断时整批不删除。空候选不代表已盘点全项目。计划与结果必须使用清理根外的新路径；失败剩余项使用原 retry 命令。策略启用、释放、TTL 和引用检查仍必需，草稿不能充当正式登记。

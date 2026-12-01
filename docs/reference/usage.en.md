@@ -180,6 +180,17 @@ submit-round requires --decided-by naming the actual registrant; retries keep th
 
 ## Closure and recovery notices
 
-Successful close-round returns next_command (review_views --write), views=not_checked and views_written=false. Review facts and custom view content before manually refreshing; closure does not check or rewrite derived pages.
+After revoking authorization, close-round refreshes and checks all three generated views. Success reports views=pass. Keep custom prose outside generated pages. Refresh errors return nonzero and a recovery command; authorization stays closed. Retry the same closure after diagnosis without duplicating events.
 
 A matching existing approved/dispatched binding returns preview_mode=recovery. This is recovery review only, never new approval or dispatch permission. The digest and frozen package stay unchanged. New approval previews use approval_review; closed rounds are still rejected.
+
+
+## Role independence acceptance
+
+The template provides no OS isolation or identity authentication. Current CI simulates roles; real independent actors remain **not verified**. Before claiming independent execution, record separate Steward and Implementer host/session IDs, operator, project root and permissions. Have the Implementer change one authorized synthetic file; have the Steward independently inspect the diff and rerun its test. Then attempt a protected-file write through the actual restricted host and verify both the refusal and unchanged bytes. Record separately: independent sessions, post-write scope detection, and pre-write enforcement. Separate names or processes alone prove none of these. If no restricted host is configured, mark enforcement not provided; do not run destructive probes on real project files. A failed required gate blocks dispatch until adapted or explicitly accepted as a limitation.
+
+Lightweight initialization currently installs 11 files: the AGENTS.md project entry, two role prompts, Chinese and English worksheets, and engineering guidance under .dual-agent/skills/. Follow the generated entry rather than copying only the prompts.
+
+
+### CURRENT_TASK projection diagnostics
+Submission scope_check.route_projections reports frozen/current field values, body-change status, byte hashes and the bound receipt. authorized_projection only covers the existing exact dispatch: NONE to receipt projection with matching baseline and receipt hashes. Other fields, body edits, newline-only changes or missing binding remain ordinary scope differences. Diagnostics do not grant permissions or rewrite frozen inputs. Closure updates execution_status separately; it is not an additional submission-time exemption.

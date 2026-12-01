@@ -335,3 +335,61 @@ def test_status_validates_schema_and_structure_not_only_digest(batch,damage):
     v.pop('sha256');v['sha256']=sha(v);put(p/'invalid-result.json',v)
     cli('status','--result',p/'invalid-result.json',code=2)
     assert not (root/'log').exists()
+
+
+def test_one_command_policy_cleanup(batch):
+    p, root, reg = batch
+    policy(batch)
+    # No candidates.json is needed. B and unregistered data are never selected.
+    (root / 'unregistered').write_bytes(b'keep')
+    (root / 'evidence').write_bytes(b'keep B')
+    reg['objects']['evidence'] = {**reg['objects']['log'], 'category': 'B'}
+    put(p / 'refs.json', reg)
+    result = cli('run', '--root', root, '--references', p/'refs.json',
+                 '--plan', p/'auto.json', '--approval', 'policy:cache',
+                 '--policies', p/'policies.json', '--output', p/'result.json')
+    assert result['status'] == 'cleaned'
+    assert not (root/'log').exists()
+    assert (root/'unregistered').read_bytes() == b'keep'
+    assert (root/'evidence').read_bytes() == b'keep B'
+    cli('run', '--root', root, '--references', p/'refs.json',
+        '--plan', p/'auto.json', '--approval', 'policy:cache',
+        '--policies', p/'policies.json', '--output', p/'result.json', code=2)
+
+
+@pytest.mark.parametrize('reason', ['disabled', 'referenced', 'ttl'])
+def test_one_command_preserves_policy_gates(batch, reason):
+    p, root, reg = batch
+    spec = policy(batch)
+    if reason == 'disabled':
+        spec['policies']['cache']['policy']['enabled'] = False
+        spec['policies']['cache']['approval']['policy_sha256'] = sha(spec['policies']['cache']['policy'])
+        put(p/'policies.json', spec)
+    elif reason == 'referenced':
+        reg['references'] = [{'path': 'log', 'consumer': 'active round', 'active': True}]
+    else:
+        reg['objects']['log']['eligible_at'] = '2099-01-01T00:00:00Z'
+    put(p/'refs.json', reg)
+    result = cli('run', '--root', root, '--references', p/'refs.json',
+                 '--plan', p/'auto.json', '--approval', 'policy:cache',
+                 '--policies', p/'policies.json', '--output', p/'result.json',
+                 code=2 if reason == 'disabled' else 1)
+    assert result['status'] == 'blocked'
+    assert (root/'log').read_bytes() == b'old log'
+
+
+def test_one_command_empty_and_no_implicit_approval(batch):
+    p, root, reg = batch
+    policy(batch)
+    cli('run', '--root', root, '--references', p/'refs.json',
+        '--plan', p/'unauthorized.json', '--approval', 'human:missing.json',
+        '--policies', p/'policies.json', '--output', p/'result.json', code=2)
+    assert not (p/'unauthorized.json').exists()
+    reg['objects'] = {}
+    put(p/'refs.json', reg)
+    result = cli('run', '--root', root, '--references', p/'refs.json',
+                 '--plan', p/'empty.json', '--approval', 'policy:cache',
+                 '--policies', p/'policies.json', '--output', p/'result.json')
+    assert result['status'] == 'no_candidates'
+    assert (root/'log').read_bytes() == b'old log'
+    assert not (p/'result.json').exists()

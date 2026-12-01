@@ -104,6 +104,10 @@ submit-round 必须带 --decided-by，填写本次实际登记人；重试须使
 
 ## 提示的边界
 
-close-round 成功输出 next_command（review_views --write）、views=not_checked 和 views_written=false：先核对事实与视图中的自定义内容，再手动刷新。它不额外检查或写派生页，不把收尾成功当成视图已更新。
+close-round 关闭权限后自动刷新并读回三份派生视图，成功返回 views=pass。派生页由工具管理，自定义说明应放在其他文档。刷新失败返回非零及恢复命令，权限仍然关闭；修复原因后重试同一收尾命令，不追加重复事件。
 
 已批准/已下发的同一绑定可以返回 preview_mode=recovery，明确仅供恢复核对，不构成新批准或新下发权限；review_sha256 及冻结包不因提示变化而改变。新待批预览为 approval_review，已关闭轮次仍拒绝。
+
+
+### CURRENT_TASK 投影说明
+提交结果 scope_check.route_projections 列出冻结值/当前值、正文是否变化、字节哈希及绑定凭据。authorized_projection 仅指原有精确 dispatch: NONE → 下发凭据路径投影，且基线与凭据哈希必须匹配。其他字段、正文、换行字节变化或缺少绑定仍作为普通范围差异；提示不授予权限，也不修改冻结输入。收尾另行更新 execution_status，不因此增加提交阶段的豁免。

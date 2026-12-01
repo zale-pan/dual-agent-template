@@ -70,3 +70,12 @@ python -B .dual-agent/tools.py cleanup plan --root "/project/.dual-agent/task_in
 Drafts are temporary preparation materials, not a permanent ledger. Retire them under the existing lifecycle after replacement and reference release. This entry point never deletes targets.
 
 Both CLI output and saved draft include scan_locations (the three designated round locations), not_scanned/not_scanned_zh (other round locations, other rounds/project directories, external temporary/output roots) and excluded. Zero candidates explicitly does not mean no other cleanup data exists. It neither proves cleanup complete nor expands scanning or authorizes deletion.
+
+
+## One-command registered A cleanup
+
+```text
+python -B .dual-agent/tools.py cleanup run --root ROUND_ROOT --references references.json --plan new-plan.json --approval policy:cache --policies policies.json --output new-result.json
+```
+
+Reuses the existing approved policy and current reference registry; selects registered A objects without a candidates file, writes a fresh plan, then uses the existing executor. B/C and unregistered paths are excluded. Any blocked A entry stops the batch before deletion. Empty selection is not a whole-project inventory. Plan and result must be new paths outside the cleanup root; retries use the existing retry command. Policy enablement, release, TTL and reference checks remain mandatory. Drafts cannot serve as registries.

@@ -154,7 +154,8 @@ def object_check(root, rel, obj, protected):
 def make_plan(args):
     root = cleanup_root(Path(args.root))
     data, protected = registry(args.references, root)
-    candidate_doc = load(args.candidates)
+    candidate_doc = (load(args.candidates) if args.candidates else
+                     {"paths": [rel for rel, obj in data["objects"].items() if obj.get("category") == "A"]})
     require(candidate_doc.get("type") != "cleanup_draft", "candidate draft requires explicit review")
     candidates = candidate_doc["paths"]
     require(isinstance(candidates, list) and all(isinstance(x, str) for x in candidates), "invalid candidates")
@@ -315,6 +316,23 @@ def execute(args):
         lock.unlink()
 
 
+def run_auto(args):
+    """Compose existing planning and execution; never infer release or approval."""
+    require(args.approval.startswith("policy:"), "run requires an existing A-only policy approval")
+    require(not safe_file(args.output).exists(), "result already exists")
+    plan_args = argparse.Namespace(root=args.root, references=args.references,
+                                  candidates=None, include="auto", output=args.plan)
+    planned = make_plan(plan_args)
+    if planned["blocked"]:
+        return {"status": "blocked", "plan": args.plan, "blocked": planned["blocked"],
+                "message": "No deletion: resolve blocked registrations and create a new plan."}
+    if not planned["eligible"]:
+        return {"status": "no_candidates", "plan": args.plan,
+                "message": "No registered A candidates; unregistered paths and B/C objects were not scanned or deleted."}
+    args.command = "apply"
+    return execute(args)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tools.py cleanup")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -331,6 +349,9 @@ def main(argv=None):
         cmd.add_argument("--policies")
         if name == "retry":
             cmd.add_argument("--result", required=True)
+    run = commands.add_parser("run", help="plan and execute registered A objects under an existing policy")
+    for flag in ("root", "references", "plan", "approval", "policies", "output"):
+        run.add_argument("--" + flag, required=True)
     status = commands.add_parser("status")
     status.add_argument("--result", required=True)
     args = parser.parse_args(argv)
@@ -344,6 +365,8 @@ def main(argv=None):
             else:
                 require(all((args.root, args.candidates, args.references)), "plan requires root, candidates and references")
                 result = make_plan(args)
+        elif args.command == "run":
+            result = run_auto(args)
         elif args.command == "status":
             result = {"historical_only": True, "record": validate_result(load(args.result))}
         else:

@@ -124,6 +124,28 @@ def cleanup_binding(session, manifest, receipt_ref, task, rnd):
     return {"receipt": receipt_ref, "approval": approval_ref, "deleted": deleted}
 
 
+def route_difference(original, current):
+    """Explain route bytes without printing free-form body text."""
+    def parts(raw):
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        fields = {}
+        if lines and lines[0] == "---":
+            for index, line in enumerate(lines[1:], 1):
+                if line == "---":
+                    return fields, "\n".join(lines[index + 1:])
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    fields[key.strip()] = value.strip()
+        return fields, "\n".join(lines)
+    before, old_body = parts(original)
+    after, new_body = parts(current)
+    return {"fields": [{"field": key, "frozen": before.get(key), "current": after.get(key)}
+                       for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)],
+            "body_changed": old_body != new_body,
+            "frozen_sha256": _sha(original), "current_sha256": _sha(current),
+            "byte_difference": original != current}
+
+
 def compare(session, dispatch, allowed, entries, records, cleanup=None):
     task, rnd = dispatch["task_id"], dispatch["round_id"]
     raw = session.read_bytes(baseline_path(task, rnd))
@@ -136,6 +158,9 @@ def compare(session, dispatch, allowed, entries, records, cleanup=None):
     # Never exempt unrelated route edits or rewrite the original baseline.
     route = META + "tasks/CURRENT_TASK.md"
     ref = META + f"artifacts/records/{task}-{rnd}-dispatch.json"
+    route_notes = []
+    original = None
+    accepted_projection = False
     if ref in dispatch.get("artifact_hashes", {}):
         receipt_raw = session.read_bytes(ref)
         if _sha(receipt_raw) != dispatch["artifact_hashes"][ref]:
@@ -148,6 +173,20 @@ def compare(session, dispatch, allowed, entries, records, cleanup=None):
                 and receipt.get("route_sha256") == _sha(original)
                 and after.get(route) == _sha(projected)):
             after[route] = before[route]
+            accepted_projection = True
+    if entries.get(route) != before.get(route):
+        manifest = META + f"task_interactions/{task}/{rnd}/package/round-manifest.json"
+        if original is None:
+            original = session.read_bytes(manifest.rsplit("/", 1)[0] + "/inputs/" + route)
+        current = session.read_bytes(route) if route in entries else b""
+        route_notes.append({"path": route, **route_difference(original, current),
+                            "classification": "authorized_projection" if accepted_projection else "unapproved_drift",
+                            "binding": {"receipt": ref, "receipt_sha256": dispatch["artifact_hashes"][ref]}
+                                       if accepted_projection else None,
+                            "message_zh": "仅 dispatch 字段按已绑定下发凭据同步；冻结快照未改。" if accepted_projection else
+                                          "不符合已绑定的精确 dispatch 投影；仍按范围规则处理，不能忽略整个路由文件。",
+                            "message_en": "Only dispatch matches the bound receipt; the frozen snapshot is unchanged." if accepted_projection else
+                                          "Not the exact bound dispatch projection; normal scope checks still apply."})
     # Exempt only new, individually bound Steward decision records, never their attachments.
     for rel in records:
         if rel and rel.startswith(META + "artifacts/records/") and rel not in before:
@@ -165,5 +204,5 @@ def compare(session, dispatch, allowed, entries, records, cleanup=None):
                "removed": sorted(before.keys() - after.keys()),
                "modified": sorted(k for k in before.keys() & after.keys() if before[k] != after[k])}
     outside = {kind: [p for p in paths if p not in allowed and p not in confirmed] for kind, paths in changes.items()}
-    return {"changes": changes, "steward_removals": sorted(confirmed), "outside_grant": outside, "attribution": "undetermined" if any(outside.values()) else None, "passed": not any(outside.values())}
+    return {"route_projections": route_notes, "changes": changes, "steward_removals": sorted(confirmed), "outside_grant": outside, "attribution": "undetermined" if any(outside.values()) else None, "passed": not any(outside.values())}
 

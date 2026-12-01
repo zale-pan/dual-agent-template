@@ -93,12 +93,21 @@ def close(root, task, rnd, ref):
             replace(dest, content)
         if source != new_route:
             replace(root / route, new_route)
-        return {"task_id": task, "round_id": rnd, "execution_status": terminal,
-                "authorization_status": "closed", "record": ref, "summary": summary,
-                "views": "not_checked", "views_written": False,
-                "next_command": "python -B .dual-agent/tools.py review_views --write",
-                "message_zh": "收尾可能使派生视图过期。先核对事实及视图中的自定义内容，再执行刷新命令；本命令未检查或刷新视图。",
-                "message_en": "Closure may leave derived views stale. Review facts and custom view content before running the refresh command; views were not checked or rewritten."}
+        result = {"task_id": task, "round_id": rnd, "execution_status": terminal,
+                  "authorization_status": "closed", "record": ref, "summary": summary}
+        from governance.review_views import write_views, check_views
+        try:
+            write_views(root / META)
+            if check_views(root / META):
+                raise ValueError("views changed during closure refresh")
+            result.update(views="pass", views_written=True, next_command=None)
+        except (OSError, ValueError) as exc:
+            result.update(views="error", views_written=False, view_error=str(exc),
+                          next_command="python -B .dual-agent/tools.py review_views --write",
+                          message_zh="权限已关闭；视图刷新未完成，请排查后重试同一收尾命令。",
+                          message_en="Authorization is closed; view refresh failed. Diagnose and retry the same closure command.")
+        return result
+
 
 
 def main(directory, argv):
@@ -115,4 +124,4 @@ def main(directory, argv):
         print(json.dumps({"result": "error", "message": str(exc)}, ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return 1 if result.get("views") == "error" else 0

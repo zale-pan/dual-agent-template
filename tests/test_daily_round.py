@@ -107,6 +107,10 @@ def test_daily_round_without_duplicate_decisions(tmp_path, monkeypatch, capsys):
     submitted = call(*sub)
     assert submitted["scope_check"]["steward_removals"] == ["expired.log"]
     assert submitted["scope_check"]["passed"]
+    projection, = submitted["scope_check"]["route_projections"]
+    assert projection["classification"] == "authorized_projection"
+    assert projection["fields"] == [{"field": "dispatch", "frozen": "NONE", "current": dispatched["receipt"]}]
+    assert projection["binding"]["receipt"] == dispatched["receipt"]
     assert read(META + f"artifacts/records/{task}-{rnd}-submission.json")["decided_by"] == "Reviewing Steward"
     assert call(*sub)["sequence"] == submitted["sequence"]
     verdict = steward_workflow.run(root, (base / "package/round-manifest.json").relative_to(root).as_posix(),
@@ -119,15 +123,38 @@ def test_daily_round_without_duplicate_decisions(tmp_path, monkeypatch, capsys):
         checks=[dict(result="passed", observation="smoke passed")])))
     view_paths = [meta / "TASK_CATALOG.md", meta / "TRACEABILITY_MATRIX.md", meta / "docs/GOVERNANCE_REVIEW.zh-CN.md"]
     view_bytes = [p.read_bytes() for p in view_paths]
-    closed = round_close.close(root, task, rnd, ref)
-    assert closed["views"] == "not_checked" and closed["views_written"] is False
-    assert closed["next_command"].endswith("review_views --write")
-    assert "先核对" in closed["message_zh"] and "Review facts" in closed["message_en"]
+    # Fail on the FIRST closure, after permission revocation but before view refresh.
+    from governance.review_views import check_views
+    capsys.readouterr()
+    with monkeypatch.context() as m:
+        m.setattr("governance.review_views.write_views", lambda *a: (_ for _ in ()).throw(ValueError("refresh failed")))
+        assert round_close.main(meta, [task, rnd, "--record", ref]) == 1
+        failed = json.loads(capsys.readouterr().out)
+    assert failed["views"] == "error" and failed["authorization_status"] == "closed"
+    assert "refresh failed" in failed["view_error"]
     assert [p.read_bytes() for p in view_paths] == view_bytes
+    assert check_views(meta)  # The failed refresh really left stale views.
+    closed_row = read(STATUS)["phases"][0]["completed_details"][0]
+    assert closed_row["authorized_write_paths"] == []
+    assert closed_row["authorization_status"] == "closed"
+    durable_paths = [root / STATUS, root / LOG, route, root / failed["summary"]]
+    durable_bytes = [p.read_bytes() for p in durable_paths]
+    # Retry the same public command, with the same decision and original round.
+    assert round_close.main(meta, [task, rnd, "--record", ref]) == 0
+    closed = json.loads(capsys.readouterr().out)
+    assert closed["views"] == "pass" and closed["views_written"] is True
+    assert closed["next_command"] is None
+    assert check_views(meta) == []
+    assert [p.read_bytes() for p in view_paths] != view_bytes
+    assert [p.read_bytes() for p in durable_paths] == durable_bytes
     assert "smoke passed" in (root / closed["summary"]).read_text("utf8")
+    refreshed_bytes = [p.read_bytes() for p in view_paths]
     assert round_close.close(root, task, rnd, ref) == closed
+    assert [p.read_bytes() for p in durable_paths] == durable_bytes
+    assert [p.read_bytes() for p in view_paths] == refreshed_bytes
     assert [e["event_type"] for e in lines()] == ["project_initialized", "consultation_agreed", "task_approved",
         "task_dispatched", "implementation_submitted", "task_verified"]
+
 
 
 def test_daily_round_fix_round_skips_duplicate_consultation(tmp_path):
