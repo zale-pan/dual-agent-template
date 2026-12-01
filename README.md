@@ -2,6 +2,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
+![A Steward prepares the task, the user approves it, an Implementation Agent makes changes, and the Steward independently verifies the result.](assets/dual-agent-workflow.png)
+
 A Steward prepares tasks and independently verifies changes. An Implementation Agent edits within the approved scope. You approve the scope and decide whether to continue. The default uses two role prompts, one worksheet and engineering references as needed; governance tools and event ledgers are optional.
 
 ## Let your agent help

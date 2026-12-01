@@ -2,6 +2,8 @@
 
 [English](README.md) | 简体中文
 
+![Steward 准备任务，用户批准范围，实施 Agent 修改代码，Steward 独立验收。](assets/dual-agent-workflow.png)
+
 Steward 准备任务并独立验收，Implementation Agent 按批准范围修改，你决定范围与是否继续。默认只用两份提示词、一份工作单和按需读取的工程规范，不要求安装治理工具或维护事件账本。
 
 ## 让 Agent 帮你使用
