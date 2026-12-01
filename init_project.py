@@ -94,6 +94,11 @@ def initialize(target, name, manual, *, with_governance_tests=False, upgrade_pre
     if target.exists() and not target.is_dir():
         raise ValueError(f"expected project directory: {target}")
     sources = {dst: BASE / src for dst, src in MANUAL.items()}
+    if manual:
+        skill_root = BASE / "templates" / "skills"
+        sources.update({".dual-agent/skills/" + p.relative_to(skill_root).as_posix(): p
+                        for p in skill_root.rglob("*")
+                        if not SKIP.intersection(p.relative_to(skill_root).parts) and p.is_file()})
     if not manual:
         tree = BASE / "templates"
         sources = {p.relative_to(tree).as_posix(): p for p in tree.rglob("*")
@@ -181,7 +186,7 @@ if __name__ == "__main__":
     parser.add_argument("--name", required=True)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--with-governance-tests", action="store_true", help="include optional governance tests")
-    modes.add_argument("--manual", action="store_true", help="copy just the worksheet and two role prompts")
+    modes.add_argument("--manual", action="store_true", help="copy worksheet, role prompts and engineering references without governance tools")
     parser.add_argument("--upgrade-preview", action="store_true", help="compare template paths without writing")
     parser.add_argument("--upgrade", action="store_true", help="upgrade engine tools without overwriting project data")
     parser.add_argument("--plan-sha256", help="bind --upgrade to a reviewed --upgrade-preview digest")

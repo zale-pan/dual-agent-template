@@ -40,7 +40,7 @@ For small changes, use the [round worksheet](templates/docs/lifecycle/round-work
 
 Every new project starts with a lightweight P0 review. Record the project root, goal, responsible people or agents, protected files and independent acceptance entry point. Exercise every automated control needed by the first round with a valid input and a rejecting input in the actual environment. If a required control needs adaptation, approve a separate adaptation task. Dispatch business work once the startup decision is ready.
 
-Manual users can copy the three linked English documents directly. The initializer's manual mode currently copies the Chinese documents. Run one of these commands from the template root:
+Manual users can copy the three linked English documents to the project root, and copy `templates/skills/` into the target's `.dual-agent/skills/`. The initializer's manual mode copies the Chinese documents and the Chinese engineering references (English skill metadata), without governance tools. Run one of these commands from the template root:
 
 ```powershell
 python -B init_project.py "D:/Projects/MyScript" --name "MyScript" --manual
@@ -155,3 +155,11 @@ The first CI run passed all macOS and Ubuntu combinations. Windows exposed a leg
 
 
 A subsequent Windows CI run also detected stale cached bytes after a same-size write with restored mtime. Windows reads now revalidate file bytes before reusing cached results. This increases physical reads while retaining JSON parse reuse for unchanged content. A fixed-signature regression covers the failure. On Linux and macOS this Windows-specific regression is an additional expected skip.
+
+## Coding principles and existing-project onboarding
+
+The [engineering principles skill](templates/skills/engineering-principles/SKILL.md) routes to five Chinese references with English skill metadata at the entry point: greenfield development, existing-project onboarding, implementation and language conventions, debugging, and independent review. Read only the relevant parts; no additional per-round reports are required.
+
+Both initialization modes deliver `.dual-agent/skills/engineering-principles/`. Role prompts and the structured AGENTS.md explicitly route agents there; automatic host discovery is not assumed. No global skill, hook or formatter is installed. Existing project conventions and authorization remain authoritative. Customized references are preserved on reinitialization and listed for manual comparison during structured upgrades. Manual projects merge updated prompts and references individually.
+
+These instructions guide decisions; they do not demonstrate agent compliance or add acceptance obligations after a contract is frozen. Review actual changes and run the applicable checks.

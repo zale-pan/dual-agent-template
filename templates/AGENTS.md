@@ -7,3 +7,5 @@
 Steward 负责准备、精确授权、实际下发、独立验收和关闭权限。执行路线见 [Steward 规则](.dual-agent/docs/STEWARD_ORCHESTRATION_RULES.zh-CN.md)，留存和清理见 [生命周期](.dual-agent/docs/STEWARD_STORAGE_VALIDATION.zh-CN.md)。
 
 完整模式的治理数据、工具、自检和派生页都放在 .dual-agent/。合同中的源码路径及命令工作目录以业务项目根为准。核对视图：python -B .dual-agent/tools.py review_views --check。
+
+编码工作先读 `.dual-agent/skills/engineering-principles/SKILL.md`，再按从零开发、接手已有项目、实现、调试或审查读取对应 reference。保留项目已有规则；重要冲突在改前说明。细则只影响获准范围内的设计与质量判断，不新增权限、冻结后的验收义务或独立报告。

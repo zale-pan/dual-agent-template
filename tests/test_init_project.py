@@ -35,7 +35,8 @@ def test_default_cli_starts_with_fresh_views_and_leaves_business_tests_alone(tmp
 def test_opt_in_and_manual_modes(tmp_path):
     manual = tmp_path / "manual"
     initialize(manual, "Demo", True)
-    assert {p.name for p in manual.iterdir()} == set(MANUAL)
+    assert {p.name for p in manual.iterdir()} == set(MANUAL) | {".dual-agent"}
+    assert {p.name for p in (manual / ".dual-agent").iterdir()} == {"skills"}
     target = tmp_path / "full"
     initialize(target, "Demo", False, with_governance_tests=True)
     suite = Path("tests/governance")
@@ -43,6 +44,29 @@ def test_opt_in_and_manual_modes(tmp_path):
         p.name for p in (BASE / "templates" / suite).glob("test_*.py"))
     with pytest.raises(ValueError):
         initialize(manual, "Demo", True, with_governance_tests=True)
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_engineering_references_are_copied_and_customizations_preserved(tmp_path, manual):
+    project = tmp_path / "project"
+    initialize(project, "Demo", manual)
+    source = BASE / "templates/skills/engineering-principles"
+    delivered = project / ".dual-agent/skills/engineering-principles"
+    for path in source.rglob("*.md"):
+        assert (delivered / path.relative_to(source)).read_bytes() == path.read_bytes()
+    assert initialize(project, "Demo", manual) == 0
+    ref = delivered / "references/implementation.md"
+    custom = b"# Project-specific conventions\n"
+    ref.write_bytes(custom)
+    with pytest.raises(ValueError, match="differs"):
+        initialize(project, "Demo", manual)
+    assert ref.read_bytes() == custom
+    if not manual:
+        preview = initialize(project, "Demo", False, upgrade_preview=True)
+        key = ".dual-agent/skills/engineering-principles/references/implementation.md"
+        assert key in preview["manual_comparison"]
+        initialize(project, "Demo", False, upgrade=True, plan_sha256=preview["plan_sha256"])
+        assert ref.read_bytes() == custom
 
 
 @pytest.mark.parametrize("name", [" ", "a\nb", "a\x00b"])
